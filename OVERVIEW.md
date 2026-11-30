@@ -153,7 +153,7 @@ The choice is remembered per tab, like **Show closed**. Glow, arrival flash, sig
 
 ## Using it from other agents
 
-Other agents (Claude Code, Codex, scripts) on the same machine can run tasks through a team from any shell with the `paseo-ensemble` command. Install it once with **Install the paseo-ensemble command** on the Agent teams screen (or from the Command Center): it writes `~/.local/bin/paseo-ensemble`.
+Other agents (Claude Code, Codex, scripts) on the same machine can run tasks through a team from any shell with the `paseo-ensemble` command. Install it once with **Install the paseo-ensemble command** on the Agent teams screen (or from the Command Center): it writes `~/.local/bin/paseo-ensemble`, a launcher that runs the command with `node` from your PATH or, when `node` isn't on your PATH, with Paseo's own Node runtime (Paseo's executable with `ELECTRON_RUN_AS_NODE=1`).
 
 - `paseo-ensemble projects` and `presets` list the projects with their team files, and the presets.
 - `paseo-ensemble start <project> --team <name>` (or `--preset <name>`, with `--workspace <title>`) starts a session on a request; `--mode` picks its mode.
