@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addPost, boardText, briefPosition, claimPaths, confirmsBrief, createRun, finishMember, markCollected, memberOf, nextStep, normalizePath, pathsOverlap,
   releaseClaims, roundComplete, runOrphaned, runSummary, startBatch, startRound, upsertMember, conversationFrom, wakeMembers, boardPage, newRunId, timelineEnd, type Run,
+  markInbox, normalizeRun, untoldForLead, updateMember,
 } from "../shared/collab";
 import { PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
 import { allowsMode, effectiveMode } from "../shared/modes";
@@ -34,6 +35,43 @@ describe("createRun", () => {
     expect(createRun({ id: "R", leadAgentId: "l", workspaceId: "w", mode: "team", title: "t", rounds: 0, now: T }).rounds).toBe(1);
     expect(createRun({ id: "R", leadAgentId: "l", workspaceId: "w", mode: "team", title: "t", now: T }).rounds).toBe(2);
     expect(createRun({ id: "R", leadAgentId: "l", workspaceId: "w", mode: "delegation", title: "t", rounds: 3, now: T }).rounds).toBe(1);
+  });
+});
+
+describe("waking the lead instead of making it wait", () => {
+  it("tells the lead once about posts addressed to it, unless it already read them", () => {
+    let run = teamRun();
+    run = addPost(run, { author: "api", agentId: "a1", kind: "question", text: "Which auth?", to: ["lead"], files: [] }, T).run;
+    run = addPost(run, { author: "api", agentId: "a1", kind: "update", text: "for the ui", to: ["ui"], files: [] }, T).run;
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 1, attention: [] });
+    // Told (or read in a tool result): no second notice for the same post.
+    expect(nextStep({ ...run, leadMailNotified: 1 })).toEqual({ kind: "none" });
+    expect(nextStep(markInbox(run, "lead", 1, T))).toEqual({ kind: "none" });
+    // A newer post is told again, up to the newest.
+    run = addPost({ ...run, leadMailNotified: 1 }, { author: "ui", agentId: "a2", kind: "question", text: "Colors?", to: ["lead"], files: [] }, T).run;
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 3, attention: [] });
+  });
+
+  it("tells the lead once per piece of work that a member waits for the user", () => {
+    let run = updateMember(teamRun(), "a1", { state: "attention" }, T);
+    expect(untoldForLead(run)).toEqual({ mail: 0, attention: ["a1"] });
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 0, attention: ["a1"] });
+    run = updateMember(run, "a1", { attentionTold: memberOf(run, "a1")!.dispatchedAt }, T);
+    expect(nextStep(run)).toEqual({ kind: "none" });
+    // New work for that member: a new prompt is told again.
+    run = upsertMember(run, { role: "api", agentId: "a1", title: "api#0001", task: "" }, "2026-11-12T00:05:00.000Z");
+    run = updateMember(run, "a1", { state: "attention" }, T);
+    expect(untoldForLead(run).attention).toEqual(["a1"]);
+  });
+
+  it("still tells the lead in delegation runs, and reads older run files", () => {
+    let run = createRun({ id: "R9", leadAgentId: "lead", workspaceId: "w", mode: "delegation", title: "Docs", now: T });
+    run = upsertMember(run, { role: "docs", agentId: "d1", title: "docs", task: "write" }, T);
+    run = updateMember(run, "d1", { state: "attention" }, T);
+    expect(nextStep(run)).toEqual({ kind: "tell-lead", mail: 0, attention: ["d1"] });
+    const old = normalizeRun({ ...run, leadMailNotified: undefined, members: run.members.map(({ attentionTold: _told, ...member }) => member) } as unknown as Run);
+    expect(old.leadMailNotified).toBe(0);
+    expect(old.members[0]!.attentionTold).toBe("");
   });
 });
 

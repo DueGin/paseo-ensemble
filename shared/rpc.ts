@@ -449,3 +449,25 @@ export const teamBadgesRpc = defineRpc({
   input: z.object({}),
   output: z.record(z.string(), z.object({ mode: z.enum(TEAM_MODES), working: z.number(), attention: z.number() })),
 });
+
+/** Installs the `paseo-ensemble` command for this user (see server/client-install.ts). */
+export const teamClientInstallRpc = defineRpc({
+  name: "team.client.install",
+  input: z.object({}),
+  output: z.object({
+    /** The command, in ~/.local/bin. */
+    command: z.string(),
+    /** Whether ~/.local/bin is on the daemon's PATH; when not, call the command by its full path. */
+    onPath: z.boolean(),
+  }),
+});
+
+/**
+ * Sent by each Paseo client when the plugin loads. It does nothing but reach the plugin's server, which is how the server
+ * gets its Paseo connection for `paseo-ensemble` before any agent has done anything (server/live-paseo.ts).
+ */
+export const teamWakeRpc = defineRpc({
+  name: "team.wake",
+  input: z.object({}),
+  output: z.object({ ok: z.literal(true) }),
+});

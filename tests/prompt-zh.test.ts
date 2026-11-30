@@ -68,6 +68,8 @@ function messages(p: typeof en): Record<string, string> {
     leadNoticeTeam: p.leadNoticePrompt(run),
     leadNoticeDelegation: p.leadNoticePrompt(delegation),
     planWaitingPrompt: p.planWaitingPrompt(approval.run, approval.task),
+    leadAttentionPrompt: p.leadAttentionPrompt(run, [{ ...post, to: ["lead"] }], [{ ...run.members[0]!, state: "attention" }]),
+    leadAttentionPromptMail: p.leadAttentionPrompt(run, [{ ...post, to: ["lead"] }], []),
     modeChangedPrompt: p.modeChangedPrompt("team", "auto"),
     modeChangedPromptCleared: p.modeChangedPrompt(null, "delegation"),
   };

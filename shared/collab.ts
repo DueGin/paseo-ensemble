@@ -61,6 +61,8 @@ export interface RunMember {
   inboxSeq: number;
   /** Replaced (its role moved to another model, or the lead let it go); gets no more work in this run. */
   retired: boolean;
+  /** The `dispatchedAt` of the work for which the lead was last told this member needs attention; "" when never. */
+  attentionTold: string;
 }
 
 export interface Claim {
@@ -169,6 +171,8 @@ export interface Run {
   planApproval: boolean;
   /** Posts addressed to the lead up to this seq have been delivered to it. */
   leadInboxSeq: number;
+  /** Posts addressed to the lead up to this seq woke it (or were shown to it); a notice is sent only for newer ones. */
+  leadMailNotified: number;
   /** Board posts up to this seq have been shown to the lead. */
   leadReadSeq: number;
   /** The round the lead was last told about; 0 when never. */
@@ -234,6 +238,7 @@ export function createRun(input: { id: string; leadAgentId: string; workspaceId:
     tasks: [],
     planApproval: input.mode === "team" && input.planApproval === true,
     leadInboxSeq: 0,
+    leadMailNotified: 0,
     leadReadSeq: 0,
     notifiedRound: 0,
     events: [],
@@ -249,11 +254,12 @@ export function normalizeRun(run: Run): Run {
     language: run.language ?? "en",
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
+    leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false })),
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "" })),
   };
 }
 
@@ -267,7 +273,7 @@ export function updateMember(run: Run, agentId: string, patch: Partial<RunMember
 
 /** Adds the member, or puts an existing one back to work on the new task. */
 export function upsertMember(run: Run, member: Pick<RunMember, "role" | "agentId" | "title" | "task">, now: string): Run {
-  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false };
+  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "" };
   const exists = memberOf(run, member.agentId) !== undefined;
   return { ...run, updatedAt: now, members: exists ? run.members.map((entry) => (entry.agentId === member.agentId ? fresh : entry)) : [...run.members, fresh] };
 }
@@ -362,14 +368,30 @@ export type NextStep =
   | { kind: "verdicts"; taskIds: string[] }
   | { kind: "plans"; taskIds: string[] }
   | { kind: "next-round"; round: number }
+  /** Wake the lead for posts addressed to it (up to `mail`) and members that need attention. */
+  | { kind: "tell-lead"; mail: number; attention: string[] }
   | { kind: "notify-lead" };
 
 /**
- * What the plugin does after a change: hand open tasks to idle members (team runs), start the next team round, tell the
- * lead, or nothing yet.
+ * What the lead hasn't been told: the newest post addressed to it since it last was (0 when none), and members waiting
+ * for a person (a permission prompt) whose current work it hasn't heard about.
+ */
+export function untoldForLead(run: Run): { mail: number; attention: string[] } {
+  const seen = Math.max(run.leadMailNotified ?? 0, run.leadInboxSeq);
+  const mail = leadInbox(run).filter((post) => post.seq > seen).at(-1)?.seq ?? 0;
+  const attention = run.members.filter((member) => member.state === "attention" && !member.retired && member.attentionTold !== member.dispatchedAt).map((member) => member.agentId);
+  return { mail, attention };
+}
+
+/**
+ * What the plugin does after a change: hand open tasks to idle members (team runs), wake the lead for what needs it,
+ * start the next team round, tell the lead the round is done, or nothing yet. The lead never waits in a tool call for
+ * any of it: it ends its turn, and these steps wake it.
  */
 export function nextStep(run: Run): NextStep {
   if (run.status !== "active") return { kind: "none" };
+  const untold = untoldForLead(run);
+  const tell: NextStep | null = untold.mail || untold.attention.length ? { kind: "tell-lead", ...untold } : null;
   if (run.mode === "team") {
     const assignments = dispatchPlan(run);
     if (assignments.length) return { kind: "dispatch", assignments };
@@ -377,11 +399,13 @@ export function nextStep(run: Run): NextStep {
     const idleOwners = verdicts.filter((task) => memberOf(run, task.owner!)?.state === "done").map((task) => task.id);
     if (idleOwners.length) return { kind: "verdicts", taskIds: idleOwners };
     const plans = pendingPlans(run);
-    const untold = plans.filter((task) => !task.plan!.notified).map((task) => task.id);
-    if (untold.length) return { kind: "plans", taskIds: untold };
+    const unnoticed = plans.filter((task) => !task.plan!.notified).map((task) => task.id);
+    if (unnoticed.length) return { kind: "plans", taskIds: unnoticed };
+    if (tell) return tell;
     // The round can't end while plans wait for the lead's verdict, or a verdict waits for its owner.
     if (plans.length || verdicts.length) return { kind: "none" };
   }
+  if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
   if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done")) return { kind: "next-round", round: run.round + 1 };
   if (run.notifiedRound >= run.round) return { kind: "none" };

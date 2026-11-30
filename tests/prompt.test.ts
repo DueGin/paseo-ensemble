@@ -43,6 +43,12 @@ describe("orchestratorPrompt", () => {
     expect(orchestratorPrompt({ ...team, mode: "delegation" }, file)).toContain("Configured mode: delegation");
   });
 
+  it("never has the lead wait in a tool call: it ends its turn and the plugin messages it", () => {
+    expect(prompt).toMatch(/End your turn: never sit in a tool call waiting for members/);
+    expect(prompt).toMatch(/Lead the run without waiting in it: after team_kickoff, end your turn/);
+    expect(prompt).not.toMatch(/and wait again/);
+  });
+
   it("describes delegation: self-contained tasks, isolated members, wait and report", () => {
     expect(prompt).toContain("## Delegation mode (MA-04)");
     expect(prompt).toContain(LEAD_TOOLS.delegate);

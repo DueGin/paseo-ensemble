@@ -59,6 +59,7 @@ Workspaces that run a team get a badge in the sidebar with their mode, or how ma
 
 - **Team editor** (the **Agent team** tab of a workspace): describe a goal, or leave it empty and let a planner read the project. The planner proposes roles, candidate members and a mode as a draft. The editor has a section for each part of the team: the overview, the collaboration mode, the lead, fixed roles and candidates. It also has searchable provider and model pickers, folders, instructions, **Edit with AI** with undo and redo, and a live check. **Save** writes the team file. **Start a session** writes it and starts the lead, with an optional first request, a mode and a language for that session, in this workspace or a new one. **Save as preset**, **Apply again** and **Reset session** are here too.
 - **Agent team sidebar** (the right sidebar's **+** menu, or **Open the Ensemble side panel** in the Command Center): **Session** has the workspace's lead with its mode switch, the members (open their chat) and the run's data flow (each part opens the session dashboard). **Start** starts a lead from this workspace's team or a preset. **Teams** lists the project's teams and presets.
+- **The lead doesn't wait in its session**: after handing out work it ends its turn, so its chat stays free while members work. The plugin messages it when it is needed: members have reported, a round has finished, a plan waits for approval, a member writes to it or waits for you on a permission prompt.
 - **Delegation cards**: the lead's chat shows **Handed off to agent** when a member is given work and **Update from worker** when it reports (marked Failed or Stopped when its turn did not complete). The cards open the member's chat and the session dashboard.
 - **Permission prompts by default**: each member starts in its provider's default mode, so running commands or changing files waits for your approval, and the plugin never approves it. When starting a team, tick **Members work without asking** (off by default): members then start in their provider's full-access mode (`bypassPermissions` for Claude, `full-access` for Codex, …), and the plugin allows any tool permission prompt they raise, so delegated work never waits for you to click Allow. The lead keeps its reviewed auto mode.
 - **Session dashboard**: open it with **Open the session dashboard** at the bottom of the sidebar's Session tab, the lead's **Dashboard** pill, the Command Center or `/dashboard`. It shows one conversation only, with tabs:
@@ -69,6 +70,24 @@ Workspaces that run a team get a badge in the sidebar with their mode, or how ma
 - **Agent teams** screen (sidebar): the teams of every project that has one (open, reconnect, delete); **New team**, whose form picks the project and a workspace without a team (or a new one); and the **team presets**: rename one, copy it into a project as a team file, edit or delete it. **New task from preset** writes the team for a new or free workspace and starts the lead with your request.
 - **Candidate members**: a pool of models described by what each is good at and must not do. The lead assigns work by those descriptions and never uses a model outside the pool.
 - **Language**: the UI follows Paseo's language (English, 한국어, 日本語, 简体中文). Set a team's agent language to Chinese or English to choose the prompts, the tool texts and the language of the agents' replies.
+
+### Drive it from other agents (`paseo-ensemble`)
+
+Any agent or script on the same machine can run tasks through a team with the `paseo-ensemble` command. Install it once with **Install the paseo-ensemble command** at the bottom of the Agent teams screen (also in the Command Center); it writes `~/.local/bin/paseo-ensemble`.
+
+```sh
+paseo-ensemble projects                     # projects and their team files
+paseo-ensemble presets                      # the presets: lead, candidates, mode
+paseo-ensemble start ~/code/app --team web "Add a dark mode toggle to the settings page" --wait
+paseo-ensemble start ~/code/app --preset "Fast pair" --workspace login-fix "Fix the flaky login test"
+paseo-ensemble wait <lead>                  # until the run is done and the lead replied, a brief waits, or an agent waits for a permission
+paseo-ensemble say <lead> "Keep the toggle in Appearance"
+paseo-ensemble confirm <lead>               # confirm a team-mode brief
+paseo-ensemble report <lead>                # brief, tasks, what each member did
+paseo-ensemble sessions | status | mode | end
+```
+
+Members keep their permission prompts unless you pass `--unattended`; `wait` shows the prompts, and `paseo permit` answers them. Add `--json` to any command, and `--home <dir>` for another Paseo home. The command talks to the plugin through a local socket only you can open; after Paseo starts, open the app once (or start any agent) before the first command.
 
 ### Requirements
 
@@ -176,6 +195,7 @@ Ensemble 是 [Paseo](https://paseo.sh) 的插件，为项目配一支编码智�
 
 - **团队编辑器**（工作区的「智能体团队」标签页）：写一个目标，或者留空让规划 agent 阅读项目，它会把角色、候选成员和协作模式作为草稿提出来。编辑器按团队的组成分区：概览、协作方式、协调器、固定角色、候选成员；provider 和模型可搜索选择，可设置目录和说明，可以**用 AI 编辑**并撤销重做，问题实时检查。**保存**写入团队文件；**开始会话**写入后启动协调器，可以附带第一条需求，并为这次会话选择模式和语言，在当前工作区或新工作区里运行。**另存为预设**、**重新应用**、**重置会话**也在这里。
 - **智能体团队侧边栏**（右侧边栏的 **+** 菜单，或命令中心的「打开团队侧边栏」）：**会话**页有本工作区的协调器和模式切换、成员（可打开其对话）、本次运行的数据流（每个组件都能打开会话仪表盘）；**开始**页用本工作区的团队或预设启动协调器；**团队**页列出项目的团队和预设。
+- **协调器不占着会话等待**：派出工作后它就结束本轮，成员工作期间它的会话保持空闲。需要它时插件会给它发消息：成员已汇报、一轮结束、有计划待审批、有成员给它留言或在等你处理权限请求。
 - **委派卡片**：成员接到工作时，协调器对话里出现「已移交给智能体」；成员汇报时出现「来自工作者的更新」（完成、失败或取消）。卡片可以打开成员的对话和会话仪表盘。
 - **默认照常询问权限**：每个成员都用其 provider 的默认模式启动，执行命令、修改文件会等你批准，插件不会替你放行。启动团队时勾选「成员无需询问」（默认关闭），成员才用其 provider 的完全访问模式启动（Claude 是 `bypassPermissions`，Codex 是 `full-access`……），它们弹出的工具权限请求也由插件自动允许，委派出去的工作不会停下来等你点「允许」。协调器仍用带审核的自动模式。
 - **会话仪表盘**：从侧边栏「会话」页底部的**打开会话仪表盘**、协调器的**仪表盘**按钮、命令中心或 `/dashboard` 打开。它只显示这一段会话，分为几个标签页：
@@ -186,6 +206,24 @@ Ensemble 是 [Paseo](https://paseo.sh) 的插件，为项目配一支编码智�
 - **智能体团队**页（侧边栏）：有团队的项目及其团队（打开、重新关联、删除）；**新建团队**在表单里选择项目，以及一个还没有团队的工作区（或新建工作区）；以及**团队预设**：可以重命名、复制到项目里成为团队文件、编辑或删除。**用预设开始新任务**会为新建或空闲的工作区写好团队，并把你的需求作为协调器的第一条消息启动它。
 - **候选成员**：一组模型，每个写明擅长什么、不要交给它什么。协调器按描述分工，绝不使用池子以外的模型。
 - **语言**：界面跟随 Paseo 的语言（English、한국어、日本語、简体中文）。团队的智能体语言可以设为中文或英文，决定提示词、工具文字和智能体回复所用的语言。
+
+### 让其他 agent 来驱动（`paseo-ensemble`）
+
+同一台机器上的任何 agent 或脚本，都可以用 `paseo-ensemble` 命令把任务交给团队。在「智能体团队」页底部点一次 **安装 paseo-ensemble 命令**（Command Center 里也有），它会写入 `~/.local/bin/paseo-ensemble`。
+
+```sh
+paseo-ensemble projects                     # 项目和各自的团队文件
+paseo-ensemble presets                      # 预设：协调器、候选成员、模式
+paseo-ensemble start ~/code/app --team web "给设置页加一个暗色模式开关" --wait
+paseo-ensemble start ~/code/app --preset "Fast pair" --workspace login-fix "修复不稳定的登录测试"
+paseo-ensemble wait <lead>                  # 等到运行结束且协调器已回复、简报待确认，或有 agent 等待授权
+paseo-ensemble say <lead> "开关放在外观设置里"
+paseo-ensemble confirm <lead>               # 确认团队模式的需求简报
+paseo-ensemble report <lead>                # 简报、任务、每个成员做了什么
+paseo-ensemble sessions | status | mode | end
+```
+
+成员默认仍需授权，除非加 `--unattended`；`wait` 会列出等待中的授权请求，用 `paseo permit` 处理。任何命令加 `--json` 输出 JSON，`--home <目录>` 指定其他 Paseo home。命令通过只有你本人能打开的本地 socket 与插件通信；Paseo 启动后，先打开一次应用（或启动任意 agent），再运行第一条命令。
 
 ### 要求
 

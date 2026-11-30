@@ -12,6 +12,7 @@ import { withAlpha } from "../shared/color";
 import { teamDeleteRpc, teamReconnectRpc, teamRestoreRpc } from "../shared/rpc";
 import { messages } from "./i18n";
 import { Badge, Button, Callout, Card, Chip, Empty, Field, MODE_LOOK, SectionHeader, Spinner, StatTile, T, Tile, useKit, type Kit } from "./kit";
+import { ClientCommandCard } from "./ClientCommandCard";
 import { PresetsSection, StartFromPresetDialog, usePresets } from "./Presets";
 import { freeWorkspaces, PROJECTS_KEY, projectsWithTeams, runtimeText, TEAM_KEY, useProjectTeams, type ProjectTeam, type ProjectTeams } from "./side/data";
 import { LANGUAGE_NAMES } from "./side/preset-card";
@@ -378,6 +379,8 @@ export function TeamScreen({ theme, layout, navigation, params, openTeamPanel }:
           ))}
         </View>
       </View>
+
+      <ClientCommandCard k={k} />
     </ScrollView>
   );
 }

@@ -8,6 +8,7 @@ import { contributeSessionAccess, SESSION_PANEL } from "./client/session-access"
 import { SIDE_PANEL_ID, SidePanel } from "./client/SidePanel";
 import { TeamPanel } from "./client/TeamPanel";
 import { SCREEN_ID, TeamScreen, TeamSidebarItem } from "./client/TeamScreen";
+import { teamWakeRpc } from "./shared/rpc";
 
 export default function contribute(client: PluginClientContext) {
   // One session only; opened from that session (composer pill, Command Center, /dashboard), in the right sidebar.
@@ -41,6 +42,19 @@ export default function contribute(client: PluginClientContext) {
     context: "workspace",
     onSelect({ openPanel }) {
       openPanel(SIDE_PANEL_ID, { location: "explorer" });
+    },
+  });
+  // Reaching the server once gives it its Paseo connection, so paseo-ensemble works before any agent has run.
+  void client.rpc(teamWakeRpc, {}).catch(() => undefined);
+  // Other agents drive teams with the paseo-ensemble command; its install button is on the Agent teams screen.
+  client.addCommandCenterItem({
+    id: "install-command",
+    title: messages.message("cli.command"),
+    icon: "Terminal",
+    keywords: ["paseo-ensemble", "cli", "command", "terminal", "agent", "命令", "终端"],
+    context: "global",
+    onSelect({ openScreen }) {
+      openScreen({ screenId: SCREEN_ID });
     },
   });
   // Paseo 0.16: pick a team in a new agent's own draft composer, and that agent becomes its lead.

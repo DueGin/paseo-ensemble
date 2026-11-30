@@ -1,6 +1,6 @@
 // Simplified Chinese counterpart of prompt.ts: the same exports with the same signatures, for teams whose agents work
 // and reply in Chinese. Keep the two files in step: a rule added to one belongs in the other.
-import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run } from "./collab";
+import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "./modes";
 import type { RoleNote } from "./prompt";
 import type { Team } from "./team";
@@ -78,7 +78,7 @@ function delegationRules(team: Team): string[] {
     `1. 把请求拆成若干部分，按角色的文件夹和说明，把每一部分交给负责它的角色。${noFit}`,
     `2. 带上所有部分，只调用一次 ${T.delegate}。成员只能看到自己的任务，看不到用户的请求、其他任务或其他成员，所以每个任务都要自成一体：写清背景、文件、验收标准，以及需要汇报什么。`,
     "3. 涉及相同文件的部分交给同一个角色，或者等第一个完成后再委派第二个。",
-    `4. 调用 ${T.wait} 收集结果。结果不完整或有错时，用 ${T.send} 向该成员追问，然后再次等待。`,
+    `4. 结束你的回合：不要停在工具调用里等成员。所有成员完成、有成员给你发消息或需要用户处理（权限请求）时，插件会给你发消息。届时调用 ${T.wait}，它会立即返回结果。结果不完整或有错时，用 ${T.send} 向该成员追问，然后再次结束回合。`,
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。",
   ];
 }
@@ -91,8 +91,8 @@ function teamRules(): string[] {
     `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。涉及相同文件的任务交给同一个角色，或把它们串成先后依赖。当用户希望审批成员的做法，或者改动有风险时，设置 planApproval。用 ${T.brief} 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
     `3. 只有在用户回复确认之后，才调用 ${T.kickoff}，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。工具会检查这句话是用户在需求简报记录之后发出的，所以即使用户要求立即开始，也会先看到需求简报。用户提出修正后，用 ${T.brief} 重新记录。`,
     "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务（等待其他任务的任务，会在那些任务完成后解锁），完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作但还没有成员的角色启动成员。成员之间以及成员和你之间通过黑板发消息；消息会出现在收件人下一次工具调用的结果中，收件人空闲时会被唤醒。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
-    `5. 主持运行：调用 ${T.wait}。发给你的消息和等待你审批的计划会出现在你的工具结果中。批准计划，或附上反馈打回（${T.tasks}）；回答问题（${T.broadcast} 发给多个成员，${T.send} 发给一个成员）；新增、重新分配、附反馈重开（state "todo"）或取消（state "dropped"）任务（${T.tasks}）。`,
-    `6. 整合：运行结束后，阅读黑板（${T.board}），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回（${T.tasks}，附反馈重开），然后再次等待。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
+    `5. 主持运行但不要在其中等待：${T.kickoff} 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在你的工具结果中。批准计划，或附上反馈打回（${T.tasks}）；回答问题（${T.broadcast} 发给多个成员，${T.send} 发给一个成员）；新增、重新分配、附反馈重开（state "todo"）或取消（state "dropped"）任务（${T.tasks}）；然后再次结束回合。${T.wait} 会立即返回已收到的内容。`,
+    `6. 整合：插件告诉你运行结束后，阅读黑板（${T.board}），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回（${T.tasks}，附反馈重开），然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
     `7. 用户接受结果后，调用 ${T.close}；如果短期内不再需要这些成员，设置 archiveMembers。修改了需求的后续请求要重新走需求对接（${T.brief}、用户确认、${T.kickoff}）。`,
   ];
 }
@@ -324,9 +324,18 @@ export function leadNoticePrompt(run: Run): string {
   return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。调用 ${T.wait}（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
 }
 
+/** Tells an idle lead what came in while it wasn't waiting: posts addressed to it, and members that wait for the user. */
+export function leadAttentionPrompt(run: Run, mail: readonly BoardPost[], attention: readonly RunMember[]): string {
+  const lines = [`${PLUGIN_MESSAGE_PREFIX} 运行 ${run.id}「${run.title}」需要你处理。`];
+  if (mail.length) lines.push("", inboxText(mail, "zh"), "", `用 ${T.broadcast} 或 ${T.send} 回复；如果涉及需求变更，先问用户。请用简体中文回复。`);
+  if (attention.length) lines.push("", `等待用户处理（在其会话中的权限请求）：${attention.map((member) => `${member.title}（${member.role}）`).join("、")}。告诉用户是哪个成员需要他处理；用户回应后它会继续。`);
+  lines.push("", "然后结束你的回合：运行需要你时插件会再给你发消息。");
+  return lines.join("\n");
+}
+
 /** Tells an idle lead that a member's plan waits for approval. */
 export function planWaitingPrompt(run: Run, task: BoardTask): string {
-  return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "一名成员"} 为团队运行 ${run.id} 中的 ${task.id}「${task.title}」提交了计划：\n${task.plan?.text ?? ""}\n\n批准它，或附上反馈打回（${T.tasks}，review），然后调用 ${T.wait}。`;
+  return `${PLUGIN_MESSAGE_PREFIX} ${task.ownerTitle ?? "一名成员"} 为团队运行 ${run.id} 中的 ${task.id}「${task.title}」提交了计划：\n${task.plan?.text ?? ""}\n\n批准它，或附上反馈打回（${T.tasks}，review），然后结束你的回合：运行需要你时插件会再给你发消息。`;
 }
 
 /** Tells the lead the user switched the session's mode. */

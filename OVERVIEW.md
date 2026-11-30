@@ -151,6 +151,18 @@ The choice is remembered per tab, like **Show closed**. Glow, arrival flash, sig
 - Press a card to open that agent. Closed and archived agents are hidden unless **Show closed** is on.
 - With **Show closed** on, a closed or archived agent card, or a finished sub-agent card, shows a small × that hides it, together with the agents under it, from that dashboard tab. **Restore hidden (N)** brings them all back, and **Hide closed (N)** hides every card that has a × at once. Hiding does not delete or archive anything in Paseo. A Paseo agent whose session stopped on an error also shows a small **Archive** button.
 
+## Using it from other agents
+
+Other agents (Claude Code, Codex, scripts) on the same machine can run tasks through a team from any shell with the `paseo-ensemble` command. Install it once with **Install the paseo-ensemble command** on the Agent teams screen (or from the Command Center): it writes `~/.local/bin/paseo-ensemble`.
+
+- `paseo-ensemble projects` and `presets` list the projects with their team files, and the presets.
+- `paseo-ensemble start <project> --team <name>` (or `--preset <name>`, with `--workspace <title>`) starts a session on a request; `--mode` picks its mode.
+- `wait <lead>` waits until the run is done and the lead has replied (it keeps waiting while members work, even when the lead's own turn has ended), a brief waits for confirmation, or an agent waits for a permission; `say`, `confirm`, `mode`, `report`, `status`, `sessions` and `end` do what the panel does. `--json` gives JSON.
+- Members keep their permission prompts unless the caller passes `--unattended`; `wait` lists the prompts, which `paseo permit` answers.
+- A session started this way is an ordinary one: it shows in the side panel, the session dashboard and the lead's chat.
+
+The command reaches the plugin through a local socket only you can open (`~/.paseo-ensemble/<id>.sock`, mode 0600, one per Paseo home). Paseo hands the plugin its connection with the first request it gets, so after Paseo starts, open the app once (or start any agent) before the first command.
+
 ## Agent modes and permissions
 
 Planner and orchestrator agents start in the provider's reviewed auto mode when it has one. The order is:
@@ -176,6 +188,7 @@ Planner and orchestrator agents start in the provider's reviewed auto mode when 
 - Planning sends your goal to the selected provider, preferring Claude when it is ready. The planner is instructed to inspect the repository.
 - Orchestrator and member agents send their instructions, prompts, and any repository content or tool results they read to their configured providers, under those providers' normal behavior.
 - These agents consume provider usage. Team mode costs more than delegation: every member reads the board and works through a review round.
+- For the `paseo-ensemble` command, the plugin listens on a local socket in `~/.paseo-ensemble/` that only your user account can open, and writes that command (`~/.paseo-ensemble/paseo-ensemble.mjs` and `~/.local/bin/paseo-ensemble`) when you choose to install it. Nothing listens on the network.
 - The plugin has no separate external service and no software download.
 
 ## Language
@@ -190,7 +203,7 @@ English, Korean, Japanese and Simplified Chinese UI text are included. Daemon-si
 - **Tools must reach the agents.** The orchestrator and members need the plugin's team tools. If Paseo tools are turned off for a provider, the orchestrator says so and stops; a member without the board tools reports in its final reply, which the plugin puts on the board.
 - **Model scope.** A role's model applies to members the plugin starts. Agents you start yourself in the team's workspace from Paseo's own UI still use whatever model you pick there.
 - **Session focus.** Paseo doesn't tell a sidebar panel which chat has focus. The session dashboard follows the session it was opened from; open it again from another chat to follow that one.
-- **Run timing.** The plugin moves a run along from Paseo's turn events. If the plugin was reloaded while members worked, the orchestrator's next wait catches up on members that finished meanwhile. A wait returns after at most 9 minutes; the orchestrator then waits again or answers you, and the plugin tells it when the run has finished.
+- **The orchestrator doesn't wait in its session.** After it hands out work it ends its turn, so its chat is free while members work: you can talk to it, and it is never held in a long tool call. The plugin messages it when it is needed: every member of a delegation batch has reported, a team round has finished, a plan waits for approval, a member writes to it, or a member waits for you on a permission prompt (it then tells you which one). `team_wait` returns at once with what has come in. The plugin moves a run along from Paseo's turn events and checks every active run each minute, so a notice the orchestrator was too busy for, or an event missed while the plugin reloaded, still arrives.
 - **Workspace matching.** A team is matched to its workspace by `orchestrator.workspace`. Renaming that workspace in Paseo or in the file detaches the team until the two match again. After renaming in Paseo, press **Reconnect** on the team's row, or edit `orchestrator.workspace` in the file.
 - **Older team files.** A team file without a mode runs in delegation mode. A file written by an older version may still list a workspace for a role; starting a session or Apply again removes it.
 - **Reset instead of /clear.** Sending `/clear` to the orchestrator makes Paseo replace it with an unlabelled agent that has no team tools. Use **Reset session**.
