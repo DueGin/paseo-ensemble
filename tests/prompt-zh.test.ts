@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addTasks, createRun, type BoardPost, type BoardTask, type Brief, type Run } from "../shared/collab";
+import { addTasks, createRun, upsertMember, type BoardPost, type BoardTask, type Brief, type Run } from "../shared/collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
 import * as en from "../shared/prompt";
 import * as zh from "../shared/prompt-zh";
@@ -45,6 +45,9 @@ function messages(p: typeof en): Record<string, string> {
   const rejected = { ...task, id: "T2", title: "Icon", plan: { text: "p", status: "rejected" as const, feedback: "use the palette", notified: true, delivered: false } };
   const post: BoardPost = { seq: 3, at: "x", round: 1, author: "design", agentId: "d", kind: "question", text: "Which sample rate?", to: ["sound"], files: [] };
   const header = p.roleHeader({ name: "api", folders: ["src/api"], instructions: "REST only" });
+  // design#1A2B holds T1 and stopped without finishing it, after its reminders.
+  const withOwner = upsertMember(run, { role: "design", agentId: "d", title: "design#1A2B", task: "" }, "x");
+  const stalled = { ...withOwner, tasks: withOwner.tasks.map((entry) => (entry.id === task.id ? { ...entry, state: "doing" as const, owner: "d", ownerTitle: "design#1A2B" } : entry)), members: withOwner.members.map((member) => ({ ...member, state: "done" as const, reminders: 2 })) };
   return {
     orchestratorPrompt: p.orchestratorPrompt(team, file),
     orchestratorPromptNoCandidates: p.orchestratorPrompt({ ...team, candidates: [], mode: "team" }, file),
@@ -62,6 +65,9 @@ function messages(p: typeof en): Record<string, string> {
     verdictRejected: p.verdictLine(rejected),
     planReviewedPrompt: p.planReviewedPrompt(run, [task, rejected]),
     teamRoundPrompt: p.teamRoundPrompt({ ...run, round: 2 }, 7),
+    taskReminderPrompt: p.taskReminderPrompt(run, [task]),
+    stalledLine: p.stalledLine(stalled),
+    leadNoticeStalled: p.leadNoticePrompt(stalled),
     mentionPrompt: p.mentionPrompt(run, [post]),
     mentionPromptEmpty: p.mentionPrompt(run, []),
     broadcastPrompt: p.broadcastPrompt(run, "Use 44.1 kHz"),
@@ -147,6 +153,10 @@ describe("prompt-zh", () => {
     expect(chinese.mentionPrompt).toContain("📬 你有 1 条新消息：");
     expect(chinese.mentionPrompt).toContain("#3 [第 1 轮] design · question → sound");
     expect(chinese.teamRoundPrompt).toContain("since 7");
+    expect(chinese.taskReminderPrompt).toContain("你的回合结束了，但你手上还有 T1「Logo」");
+    expect(chinese.stalledLine).toMatch(/^T1（.+）的负责人停下时没有完成任务：用 team_send 叫醒负责人/);
+    expect(chinese.leadNoticeStalled).toContain(chinese.stalledLine);
+    expect(english.stalledLine).toMatch(/^T1 \(.+\) is still held by its owner, which stopped without finishing it/);
     expect(chinese.assignmentPrompt).toContain("T1：Logo\nSVG, 64px\n文件：src/ui/logo.svg\n之前被打回的原因：too big");
     expect(chinese.verdictRejected).toContain("use the palette。");
     expect(chinese.modeChangedPromptCleared).toContain("delegation（团队文件中的模式）");

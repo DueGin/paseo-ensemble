@@ -1,6 +1,6 @@
 // Simplified Chinese counterpart of prompt.ts: the same exports with the same signatures, for teams whose agents work
 // and reply in Chinese. Keep the two files in step: a rule added to one belongs in the other.
-import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
+import { briefText, inboxText, stalledTasks, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "./modes";
 import type { RoleNote } from "./prompt";
 import type { Team } from "./team";
@@ -285,6 +285,24 @@ export function planReviewedPrompt(run: Run, tasks: readonly BoardTask[]): strin
 }
 
 /** The review round: members check each other's done tasks and send back what misses the brief. */
+/** A member whose turn ended while it still holds a task: finish it, give it back, or say what it waits for. */
+export function taskReminderPrompt(run: Run, tasks: readonly BoardTask[]): string {
+  const ids = tasks.map((task) => `${task.id}「${task.title}」`).join("、");
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}：你的回合结束了，但你手上还有 ${ids}。`,
+    `- 已经做完：用 ${M.task} 标记完成（action "done"，id，result 写清改了什么、怎么验证的）。`,
+    `- 做不完：用 ${M.task} 放回任务板（action "release"，id），并在黑板上说明原因（${M.post}）。`,
+    `- 还在做，或在等什么（别人的答复、后台命令）：用一句话说明在等什么，然后结束回合。任务仍归你。`,
+  ].join("\n");
+}
+
+/** What the lead hears about tasks whose owners stopped without finishing them, and were reminded already; "" when none. */
+export function stalledLine(run: Run): string {
+  const stalled = stalledTasks(run);
+  if (!stalled.length) return "";
+  return `${stalled.map((task) => `${task.id}（${task.ownerTitle ?? "?"}）`).join("、")}的负责人停下时没有完成任务：用 ${T.send} 叫醒负责人，或把任务收回（${T.tasks}，state "todo"，再用 role 改派给别的角色）。`;
+}
+
 export function teamRoundPrompt(run: Run, since: number): string {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}，第 ${run.round}/${run.rounds} 轮：评审。`,
@@ -319,7 +337,8 @@ export function broadcastPrompt(run: Run, message: string, author = "lead"): str
 export function leadNoticePrompt(run: Run): string {
   if (run.mode === "team") {
     const open = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
-    return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open ? `，还有 ${open} 个任务未完成` : ""}。调用 ${T.wait}（会立即返回）和 ${T.board} 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（${T.tasks}），然后用简体中文向用户汇报。`;
+    const stalled = stalledLine(run);
+    return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open ? `，还有 ${open} 个任务未完成` : ""}。${stalled}调用 ${T.wait}（会立即返回）和 ${T.board} 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（${T.tasks}），然后用简体中文向用户汇报。`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。调用 ${T.wait}（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
 }

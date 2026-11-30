@@ -63,6 +63,10 @@ export interface RunMember {
   retired: boolean;
   /** The `dispatchedAt` of the work for which the lead was last told this member needs attention; "" when never. */
   attentionTold: string;
+  /** Times its turn ended while it still held a task, since it was last given work; the plugin reminds it, up to MAX_REMINDERS. */
+  reminders: number;
+  /** A round whose prompt couldn't reach it (it was busy in a turn of its own); it gets it once idle. 0 when none. */
+  roundOwed: number;
 }
 
 export interface Claim {
@@ -134,12 +138,15 @@ export interface DelegationBatch {
   summaryAt: string | null;
 }
 
-/** A task as the lead or a member describes it; `after` names the tasks it waits for. */
+/**
+ * A task as the lead or a member describes it. `after` names the tasks it waits for: ids such as T2, or the 1-based
+ * position of an earlier task in the same list.
+ */
 export interface NewTask {
   title: string;
   detail?: string;
   role?: string | null;
-  after?: string[];
+  after?: ReadonlyArray<string | number>;
   files?: string[];
 }
 
@@ -186,6 +193,8 @@ export interface Run {
 
 /** Wake-ups a member can get for posts addressed to it, per round. */
 export const MAX_NUDGES = 3;
+/** Reminders a member gets about a task it still holds after its turn ended; past that, the lead decides (see stalledTasks). */
+export const MAX_REMINDERS = 2;
 /** Tasks the plugin hands an idle member per round; past that, the lead decides. */
 export const MAX_DISPATCHES = 6;
 /** Members one run may have; staffing roles on demand stops there. */
@@ -259,7 +268,7 @@ export function normalizeRun(run: Run): Run {
     batches: Array.isArray(run.batches) ? run.batches : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "" })),
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0 })),
   };
 }
 
@@ -273,7 +282,7 @@ export function updateMember(run: Run, agentId: string, patch: Partial<RunMember
 
 /** Adds the member, or puts an existing one back to work on the new task. */
 export function upsertMember(run: Run, member: Pick<RunMember, "role" | "agentId" | "title" | "task">, now: string): Run {
-  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "" };
+  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
   const exists = memberOf(run, member.agentId) !== undefined;
   return { ...run, updatedAt: now, members: exists ? run.members.map((entry) => (entry.agentId === member.agentId ? fresh : entry)) : [...run.members, fresh] };
 }
@@ -355,11 +364,36 @@ export function runOrphaned(run: Pick<Run, "status" | "workspaceId">, lead: { ar
 
 /** Every member finished the run's last round or batch and no open task is waiting for an idle member; a follow-up may still reopen it. */
 export function runFinished(run: Run): boolean {
-  return roundComplete(run) && (run.mode === "delegation" || (run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length));
+  return roundComplete(run) && (run.mode === "delegation" || (run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length));
 }
 
 export function workingMembers(run: Run): RunMember[] {
   return run.members.filter(busy);
+}
+
+/** Tasks still to do: open, or being done. */
+export function openTasks(run: Run): BoardTask[] {
+  return run.tasks.filter((task) => task.state === "todo" || task.state === "doing");
+}
+
+/** A task that stays with its owner whatever its turn does: its plan waits for the lead, or the verdict hasn't reached it yet. */
+const waitsForVerdict = (task: BoardTask) => task.plan !== null && (task.plan.status === "pending" || !task.plan.delivered);
+
+/** The tasks a member is doing (claimed, not done), other than those waiting for the lead's verdict. */
+export function heldTasks(run: Run, agentId: string): BoardTask[] {
+  return run.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !waitsForVerdict(task));
+}
+
+/** Idle members of a team run the plugin wakes: a round prompt couldn't reach them, or they hold a task and have reminders left. */
+export function owingMembers(run: Run): string[] {
+  if (run.mode !== "team" || run.status !== "active") return [];
+  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || (heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS))).map((member) => member.agentId);
+}
+
+/** Tasks held by members that are idle and were reminded as often as they get: the lead wakes them or reassigns the tasks. */
+export function stalledTasks(run: Run): BoardTask[] {
+  if (run.mode !== "team") return [];
+  return run.tasks.filter((task) => task.state === "doing" && !waitsForVerdict(task) && memberOf(run, task.owner ?? "")?.state === "done");
 }
 
 export type NextStep =
@@ -368,6 +402,8 @@ export type NextStep =
   | { kind: "verdicts"; taskIds: string[] }
   | { kind: "plans"; taskIds: string[] }
   | { kind: "next-round"; round: number }
+  /** Wake idle members that still hold a task, or that a round's prompt couldn't reach while they were busy. */
+  | { kind: "remind"; agentIds: string[] }
   /** Wake the lead for posts addressed to it (up to `mail`) and members that need attention. */
   | { kind: "tell-lead"; mail: number; attention: string[] }
   | { kind: "notify-lead" };
@@ -401,13 +437,16 @@ export function nextStep(run: Run): NextStep {
     const plans = pendingPlans(run);
     const unnoticed = plans.filter((task) => !task.plan!.notified).map((task) => task.id);
     if (unnoticed.length) return { kind: "plans", taskIds: unnoticed };
+    const remind = owingMembers(run);
+    if (remind.length) return { kind: "remind", agentIds: remind };
     if (tell) return tell;
     // The round can't end while plans wait for the lead's verdict, or a verdict waits for its owner.
     if (plans.length || verdicts.length) return { kind: "none" };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
-  if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done")) return { kind: "next-round", round: run.round + 1 };
+  // The next (review) round starts once the round's work is done: an open task goes to the lead instead.
+  if (run.mode === "team" && run.round < run.rounds && run.members.some((member) => member.state === "done") && !openTasks(run).length) return { kind: "next-round", round: run.round + 1 };
   if (run.notifiedRound >= run.round) return { kind: "none" };
   if (!run.members.some((member) => !member.collected)) return { kind: "none" };
   return { kind: "notify-lead" };
@@ -420,7 +459,7 @@ export function startRound(run: Run, now: string): Run {
     updatedAt: now,
     round: run.round + 1,
     rounds: Math.max(run.rounds, run.round + 1),
-    members: run.members.map((member) => (member.state === "failed" || member.retired ? member : { ...member, state: "working", collected: false, nudges: 0, dispatches: 0, dispatchedAt: now })),
+    members: run.members.map((member) => (member.state === "failed" || member.retired ? member : { ...member, state: "working", collected: false, nudges: 0, dispatches: 0, reminders: 0, roundOwed: 0, dispatchedAt: now })),
   };
 }
 
@@ -437,7 +476,7 @@ export function wakeMembers(run: Run, agentIds: readonly string[], now: string):
     updatedAt: now,
     round,
     rounds: Math.max(run.rounds, round),
-    members: run.members.map((member) => (ids.has(member.agentId) && member.state !== "working" ? { ...member, state: "working", collected: false, nudges: complete ? 0 : member.nudges, dispatches: complete ? 0 : member.dispatches, dispatchedAt: now } : member)),
+    members: run.members.map((member) => (ids.has(member.agentId) && member.state !== "working" ? { ...member, state: "working", collected: false, nudges: complete ? 0 : member.nudges, dispatches: complete ? 0 : member.dispatches, reminders: 0, dispatchedAt: now } : member)),
   };
 }
 
@@ -478,31 +517,41 @@ export function markCollected(run: Run, now: string, readSeq?: number): Run {
   return { ...run, updatedAt: now, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => (busy(member) ? member : { ...member, collected: true })) };
 }
 
-/** Records a member's finished turn; in a team run, its final reply goes on the board when it posted no "done" itself. */
+/**
+ * Records a member's finished turn. In a team run, a turn can end before the member's work does (it waits for another
+ * member, or for a background command): while it holds a task, or a round's prompt couldn't reach it, it is only idle and
+ * keeps its task and files. The plugin reminds it (nextStep "remind") up to MAX_REMINDERS times; after that the task stays
+ * with it and the lead decides (stalledTasks). Otherwise its final reply goes on the board when it posted none itself: as "done", or as an update
+ * while a task for its role still waits to be done.
+ */
 export function finishMember(run: Run, agentId: string, outcome: "completed" | "failed" | "canceled", lastMessage: string | null, now: string): Run {
   const member = memberOf(run, agentId);
   if (!member) return run;
-  let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result: excerpt(lastMessage, 4000) || null, collected: false }, now);
+  const zh = run.language === "zh";
+  const result = excerpt(lastMessage, 4000) || null;
+  if (run.mode === "team" && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
+    return updateMember(run, agentId, { state: "done", result, collected: false }, now);
+  }
+  let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result, collected: false, roundOwed: 0 }, now);
   if (run.mode === "team" && member.doneRound !== run.round) {
-    const zh = run.language === "zh";
     const text = outcome === "failed" ? `${zh ? "（出错停止）" : "(stopped with an error)"} ${excerpt(lastMessage, 600)}`.trim() : excerpt(lastMessage, 1500) || (zh ? "（结束时没有最终回复）" : "(finished without a final reply)");
-    next = addPost(next, { author: member.role, agentId, kind: "done", text, to: [], files: [] }, now).run;
+    const pending = outcome === "completed" && run.tasks.some((task) => task.state === "todo" && task.role !== null && sameRole(task.role, member.role));
+    next = addPost(next, { author: member.role, agentId, kind: pending ? "update" : "done", text, to: [], files: [] }, now).run;
   }
   if (run.mode === "delegation") {
     // A delegated task is the member's whole turn: done when the turn completes; dropped when it failed or was canceled,
     // so the lead re-delegates it as a new task.
     const finished = outcome === "completed";
-    next = { ...next, tasks: next.tasks.map((task) => (task.owner === agentId && task.state === "doing" ? { ...task, state: finished ? "done" : "dropped", result: finished ? excerpt(lastMessage, 300) : `${outcome}: ${excerpt(lastMessage, 300)}`, updatedAt: now } : task)) };
+    next = { ...next, tasks: next.tasks.map((task) => (task.owner === agentId && task.state === "doing" ? { ...task, state: finished ? "done" : "dropped", result: finished ? excerpt(lastMessage, 4000) : `${outcome}: ${excerpt(lastMessage, 600)}`, updatedAt: now } : task)) };
     return releaseClaims(next, agentId);
   }
-  // A task whose plan waits for the lead, or whose verdict hasn't reached its owner yet, stays with the owner, with its
-  // files claimed: the owner is woken with the verdict. Any other task the member still held goes back on the board.
-  const keep = (task: BoardTask) => task.plan !== null && (task.plan.status === "pending" || !task.plan.delivered);
-  const held = next.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !keep(task));
+  // A member that failed, was stopped or was replaced gives back the tasks it held, except one whose plan waits for the
+  // lead or whose verdict hasn't reached it yet: that stays with it, files claimed, and it is woken with the verdict.
+  const held = heldTasks(next, agentId);
   if (held.length) {
     next = { ...next, tasks: next.tasks.map((task) => (held.includes(task) ? { ...task, state: "todo", owner: null, ownerTitle: null, plan: null, returnedBy: agentId, updatedAt: now } : task)) };
     const ids = held.map((task) => task.id).join(", ");
-    next = addPost(next, { author: "lead", agentId: run.leadAgentId, kind: "note", text: run.language === "zh" ? `${member.title} 本轮结束时没有完成 ${ids}，已放回任务板。` : `${member.title} ended its turn without finishing ${ids}; back on the board.`, to: [], files: [] }, now).run;
+    next = addPost(next, { author: "lead", agentId: run.leadAgentId, kind: "note", text: zh ? `${member.title} 本轮结束时没有完成 ${ids}，已放回任务板。` : `${member.title} ended its turn without finishing ${ids}; back on the board.`, to: [], files: [] }, now).run;
   }
   const kept = new Set(next.tasks.filter((task) => task.owner === agentId && task.state === "doing").flatMap((task) => task.files));
   return { ...next, claims: next.claims.filter((claim) => claim.agentId !== agentId || kept.has(claim.path)) };
@@ -536,8 +585,9 @@ export function mayTake(member: Pick<RunMember, "role">, task: BoardTask): boole
 }
 
 /**
- * Adds tasks; `after` may name existing tasks or, by 1-based position, earlier tasks in the same list. A task may only
- * wait for earlier tasks, so the board never has a dependency cycle.
+ * Adds tasks; `after` may name existing tasks by id (T2), or earlier tasks in the same list by 1-based position. A bare
+ * number that is no earlier position in the list is the id of that number (2 is T2), so a lead adding one task "after
+ * 2" means T2. A task may only wait for earlier tasks, so the board never has a dependency cycle.
  */
 export function addTasks(run: Run, tasks: readonly NewTask[], createdBy: string, now: string): { run: Run; added: BoardTask[]; errors: string[] } {
   const errors: string[] = [];
@@ -549,8 +599,9 @@ export function addTasks(run: Run, tasks: readonly NewTask[], createdBy: string,
       const trimmed = String(ref).trim();
       const position = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
       const byPosition = Number.isInteger(position) && position >= 1 && position <= index ? added[position - 1] : undefined;
-      const target = byPosition ?? taskOf({ ...run, tasks: [...run.tasks, ...added] }, trimmed);
-      if (!target) errors.push(say(run, `task ${index + 1} ("${input.title}"): "${trimmed}" is not an earlier task`, `任务 ${index + 1}（「${input.title}」）：「${trimmed}」不是排在它前面的任务`));
+      const known = { ...run, tasks: [...run.tasks, ...added] };
+      const target = byPosition ?? taskOf(known, Number.isInteger(position) ? `T${position}` : trimmed);
+      if (!target) errors.push(say(run, `task ${index + 1} ("${input.title}"): "${trimmed}" is not an earlier task (use a task id such as T2, or the position of an earlier task in this list, counted from 1)`, `任务 ${index + 1}（「${input.title}」）：「${trimmed}」不是排在它前面的任务（请写任务编号，例如 T2，或本列表中排在它前面的任务的序号，从 1 开始）`));
       else if (!deps.includes(target.id)) deps.push(target.id);
     }
     number += 1;
@@ -629,7 +680,8 @@ export interface TaskChange {
   role?: string | null;
   /** "todo" reopens or takes a task off its owner; "dropped" cancels it. */
   state?: "todo" | "dropped";
-  after?: string[];
+  /** Ids of earlier tasks; a bare number is the task of that number (2 is T2). */
+  after?: ReadonlyArray<string | number>;
   /** Why it is reopened; reopening a done task with feedback sends it back to its role. */
   feedback?: string;
 }
@@ -648,12 +700,13 @@ export function updateTasks(run: Run, changes: readonly TaskChange[], now: strin
     if (change.after) {
       const position = next.tasks.indexOf(task);
       const earlier = new Set(next.tasks.slice(0, position).map((entry) => entry.id.toLowerCase()));
-      const bad = change.after.filter((dep) => !earlier.has(dep.trim().toLowerCase()));
+      const refs = change.after.map((dep) => { const value = String(dep).trim(); return /^\d+$/.test(value) ? `T${Number(value)}` : value; });
+      const bad = refs.filter((dep) => !earlier.has(dep.toLowerCase()));
       if (bad.length) {
         errors.push(say(run, `${task.id} can only wait for earlier tasks, not ${bad.join(", ")}.`, `${task.id} 只能等待排在它前面的任务，不能等待 ${bad.join(", ")}。`));
         continue;
       }
-      deps = change.after.map((dep) => taskOf(next, dep)!.id);
+      deps = refs.map((dep) => taskOf(next, dep)!.id);
     }
     const reassigned = change.role !== undefined && !sameRole(change.role, task.role);
     const reopen = change.state === "todo" || (reassigned && task.state === "doing");
@@ -670,7 +723,9 @@ export function updateTasks(run: Run, changes: readonly TaskChange[], now: strin
       ownerTitle: owner ? task.ownerTitle : null,
       plan: owner ? task.plan : null,
       feedback: change.feedback !== undefined ? change.feedback.trim() : task.feedback,
-      returnedBy: reopen || reassigned ? null : task.returnedBy,
+      // Taken off a member that was doing it: not handed straight back to that member (another one of the role, or the
+      // lead's next say). Reassigned to another role: anyone of it.
+      returnedBy: reopen && task.state === "doing" && task.owner && !reassigned ? task.owner : reopen || reassigned ? null : task.returnedBy,
       updatedAt: now,
     };
     next = { ...next, updatedAt: now, tasks: next.tasks.map((entry) => (entry.id === task.id ? updated : entry)) };
@@ -719,7 +774,7 @@ export function assignTasks(run: Run, assignments: readonly Assignment[], now: s
     if (!member || !task || !taskReady(next, task) || member.state === "working") continue;
     const taken = claimTask(next, agentId, task.id, now);
     if (!taken.task) continue;
-    next = updateMember(taken.run, agentId, { state: "working", collected: false, dispatchedAt: now, dispatches: (reopen ? 0 : member.dispatches) + 1 }, now);
+    next = updateMember(taken.run, agentId, { state: "working", collected: false, dispatchedAt: now, dispatches: (reopen ? 0 : member.dispatches) + 1, reminders: 0 }, now);
   }
   return { ...next, updatedAt: now };
 }
@@ -865,6 +920,8 @@ const WORDS = {
     task: "task", claims: "Claims", noMembers: "no members yet", board: (count: number, unread: number) => `Board: ${count} posts, ${unread} unread.`,
     mode: { team: "team", delegation: "delegation" } as Record<CollabMode, string>,
     colon: ": ", comma: ", ", paren: (text: string) => ` (${text})`,
+    shortened: (readOne: string) => `(Results and plans are shortened here. Read one task in full: ${readOne}.)`,
+    detail: { role: "Role", owner: "Owner", after: "After", addedBy: "Added by", updated: "Updated", detail: "Detail", result: "Result", plan: "Plan", leadSaid: "The lead", sentBack: "Sent back", waiting: "waiting for" },
   },
   zh: {
     taskState: { todo: "待办", doing: "进行中", done: "已完成", dropped: "已取消" } as Record<TaskState, string>,
@@ -881,26 +938,60 @@ const WORDS = {
     task: "任务", claims: "已认领", noMembers: "还没有成员", board: (count: number, unread: number) => `黑板：${count} 条帖子，${unread} 条未读。`,
     mode: { team: "团队", delegation: "委派" } as Record<CollabMode, string>,
     colon: "：", comma: "，", paren: (text: string) => `（${text}）`,
+    shortened: (readOne: string) => `（以上结果和计划有删节。读取单个任务全文：${readOne}。）`,
+    detail: { role: "角色", owner: "负责人", after: "依赖", addedBy: "创建者", updated: "更新于", detail: "说明", result: "结果", plan: "计划", leadSaid: "协调器", sentBack: "被打回", waiting: "等待中" },
   },
 };
+
+/** How much of a task's result, plan and feedback its board line shows; taskDetail shows all of it. */
+const LINE_CUT = 200;
+const FEEDBACK_CUT = 160;
+
+/** Whether the board line of a task leaves part of its result, plan or feedback out. */
+function lineShortens(task: BoardTask): boolean {
+  const long = (text: string | null | undefined, max: number) => (text ?? "").trim().length > max;
+  return long(task.result, LINE_CUT) || long(task.plan?.text, LINE_CUT) || long(task.plan?.feedback, FEEDBACK_CUT) || long(task.feedback, LINE_CUT);
+}
 
 export function taskLine(run: Run, task: BoardTask, lang: PromptLanguage = run.language ?? "en"): string {
   const w = WORDS[lang];
   const waiting = task.state === "todo" ? waitingOn(run, task) : [];
   const state = waiting.length ? `${w.taskState.todo}${w.comma}${w.waitsFor} ${waiting.join(", ")}` : w.taskState[task.state];
   const who = task.ownerTitle ? ` — ${task.ownerTitle}` : "";
-  const result = task.result && (task.state === "done" || task.state === "todo") ? `\n    ${w.result}${w.colon}${excerpt(task.result, 200)}` : "";
-  const plan = task.plan ? `\n    ${w.plan}${w.paren(w.planStatus[task.plan.status]).trimStart()}${w.colon}${excerpt(task.plan.text, 200)}${task.plan.feedback ? ` · ${w.lead}${w.colon}${excerpt(task.plan.feedback, 160)}` : ""}` : "";
-  const feedback = task.feedback && task.state !== "done" ? `\n    ${w.sentBack}${w.colon}${excerpt(task.feedback, 200)}` : "";
+  const result = task.result && (task.state === "done" || task.state === "todo") ? `\n    ${w.result}${w.colon}${excerpt(task.result, LINE_CUT)}` : "";
+  const plan = task.plan ? `\n    ${w.plan}${w.paren(w.planStatus[task.plan.status]).trimStart()}${w.colon}${excerpt(task.plan.text, LINE_CUT)}${task.plan.feedback ? ` · ${w.lead}${w.colon}${excerpt(task.plan.feedback, FEEDBACK_CUT)}` : ""}` : "";
+  const feedback = task.feedback && task.state !== "done" ? `\n    ${w.sentBack}${w.colon}${excerpt(task.feedback, LINE_CUT)}` : "";
   return `- ${task.id} [${state}] (${task.role ?? w.anyone}) ${task.title}${who}${task.files.length ? ` · ${w.files}${w.colon}${task.files.join(", ")}` : ""}${result}${plan}${feedback}`;
 }
 
-/** The task board as text, in board order. */
-export function taskBoardText(run: Run, lang: PromptLanguage = run.language ?? "en"): string {
+/**
+ * The task board as text, in board order. `readOne` is how the reader gets one task in full (such as a command); when
+ * given, the board says so whenever it shortened a task.
+ */
+export function taskBoardText(run: Run, lang: PromptLanguage = run.language ?? "en", readOne?: string): string {
   const w = WORDS[lang];
   if (!run.tasks.length) return w.noTasks;
   const counts = TASK_STATES.map((state) => `${run.tasks.filter((task) => task.state === state).length} ${w.taskState[state]}`).join(w.comma);
-  return [`${w.tasks}${w.paren(counts)}${w.colon.trimEnd()}`, ...run.tasks.map((task) => taskLine(run, task, lang))].join("\n");
+  const note = readOne && run.tasks.some(lineShortens) ? [w.shortened(readOne)] : [];
+  return [`${w.tasks}${w.paren(counts)}${w.colon.trimEnd()}`, ...run.tasks.map((task) => taskLine(run, task, lang)), ...note].join("\n");
+}
+
+/** One task in full: everything its board line shortens or leaves out. */
+export function taskDetail(run: Run, task: BoardTask, lang: PromptLanguage = run.language ?? "en"): string {
+  const w = WORDS[lang];
+  const d = w.detail;
+  const waiting = task.state === "todo" ? waitingOn(run, task) : [];
+  const facts = [
+    `${d.role}${w.colon}${task.role ?? w.anyone}`,
+    task.ownerTitle ? `${d.owner}${w.colon}${task.ownerTitle}` : "",
+    task.deps.length ? `${d.after}${w.colon}${task.deps.join(", ")}${waiting.length ? w.paren(`${d.waiting} ${waiting.join(", ")}`) : ""}` : "",
+    task.files.length ? `${w.files}${w.colon}${task.files.join(", ")}` : "",
+    `${d.addedBy}${w.colon}${task.createdBy}`,
+    `${d.updated}${w.colon}${task.updatedAt}`,
+  ].filter(Boolean);
+  const block = (label: string, text: string | null | undefined) => ((text ?? "").trim() ? [`${label}${w.colon.trimEnd()}`, ...(text ?? "").trim().split("\n").map((line) => `  ${line}`)] : []);
+  const plan = task.plan ? [...block(`${d.plan}${w.paren(w.planStatus[task.plan.status])}`, task.plan.text), ...block(`  ${d.leadSaid}`, task.plan.feedback)] : [];
+  return [`${task.id} [${w.taskState[task.state]}] ${task.title}`, facts.join(" · "), ...block(d.detail, task.detail), ...block(d.result, task.result), ...plan, ...block(d.sentBack, task.feedback)].join("\n");
 }
 
 export function postLine(post: BoardPost, lang: PromptLanguage = "en"): string {
@@ -951,15 +1042,15 @@ export function briefText(brief: Brief, lang: PromptLanguage = "en"): string {
   ].join("\n");
 }
 
-/** What the lead reads about a run. */
-export function runSummary(run: Run): string {
+/** What the lead reads about a run; `readOne` as in taskBoardText. */
+export function runSummary(run: Run, readOne?: string): string {
   const lang = run.language ?? "en";
   const w = WORDS[lang];
   const state = run.status === "closed" ? w.runState.closed : runFinished(run) ? w.runState.finished : w.runState.progress;
   const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : w.batch(run.round)}`;
   const members = run.members.map((member) => `- ${member.title} (${member.role}): ${w.memberState[member.state]}${member.task ? ` · ${w.task}: ${excerpt(member.task, 120)}` : ""}`);
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim) => `- ${claim.role}: ${claim.path || "."}`)] : [];
-  return [head, ...(members.length ? members : [`- ${w.noMembers}`]), ...claims, run.tasks.length ? taskBoardText(run) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
+  return [head, ...(members.length ? members : [`- ${w.noMembers}`]), ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
 }
 
 const squash = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();

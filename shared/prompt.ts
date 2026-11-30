@@ -1,4 +1,4 @@
-import { briefText, inboxText, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
+import { briefText, inboxText, stalledTasks, taskBoardText, taskReady, TO_ALL, type BoardPost, type BoardTask, type Brief, type Run, type RunMember } from "./collab";
 import { LEAD_TOOLS, MEMBER_TOOLS, MODE_SPECS, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "./modes";
 import type { Role, Team } from "./team";
 
@@ -269,6 +269,27 @@ export function planReviewedPrompt(run: Run, tasks: readonly BoardTask[]): strin
 }
 
 /** The review round: members check each other's done tasks and send back what misses the brief. */
+/** A member whose turn ended while it still holds a task: finish it, give it back, or say what it waits for. */
+export function taskReminderPrompt(run: Run, tasks: readonly BoardTask[]): string {
+  const ids = tasks.map((task) => `${task.id} "${task.title}"`).join(", ");
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id}: your turn ended while you still hold ${ids}.`,
+    `- Finished it: mark it done with ${M.task} (action "done", id, result: what you changed and how you checked it).`,
+    `- Can't finish it: put it back with ${M.task} (action "release", id) and say why on the board (${M.post}).`,
+    `- Still on it, or waiting for something (an answer, a background command): say what in one line and end your turn. The task stays yours.`,
+  ].join("\n");
+}
+
+/** What the lead hears about tasks whose owners stopped without finishing them, and were reminded already; "" when none. */
+export function stalledLine(run: Run): string {
+  const stalled = stalledTasks(run);
+  if (!stalled.length) return "";
+  const list = stalled.map((task) => `${task.id} (${task.ownerTitle ?? "?"})`).join(", ");
+  return stalled.length === 1
+    ? `${list} is still held by its owner, which stopped without finishing it: wake the owner with ${T.send}, or take the task off it (${T.tasks}, state "todo", with role to give it to another role).`
+    : `${list} are still held by owners that stopped without finishing them: wake the owners with ${T.send}, or take the tasks off them (${T.tasks}, state "todo", with role to give them to another role).`;
+}
+
 export function teamRoundPrompt(run: Run, since: number): string {
   return [
     `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id}, round ${run.round} of ${run.rounds}: review.`,
@@ -302,7 +323,8 @@ export function broadcastPrompt(run: Run, message: string, author = "lead"): str
 export function leadNoticePrompt(run: Run): string {
   if (run.mode === "team") {
     const open = run.tasks.filter((task) => task.state === "todo" || task.state === "doing").length;
-    return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open ? ` with ${open} task${open === 1 ? "" : "s"} still open` : ""}. Call ${T.wait} (it returns at once) and ${T.board} to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (${T.tasks}), and report to the user.`;
+    const stalled = stalledLine(run);
+    return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open ? ` with ${open} task${open === 1 ? "" : "s"} still open` : ""}.${stalled ? ` ${stalled}` : ""} Call ${T.wait} (it returns at once) and ${T.board} to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (${T.tasks}), and report to the user.`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Call ${T.wait} (it returns at once) to collect their results, then report to the user.`;
 }

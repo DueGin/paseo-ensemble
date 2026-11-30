@@ -73,13 +73,13 @@ describe("claiming and finishing tasks", () => {
     expect(taskReady(run, taskOf(run, "T3")!)).toBe(false);
   });
 
-  it("puts a released task, or one its owner left unfinished, back on the board", () => {
-    let run = claimTask(team(), "a", "T1", T).run;
+  it("puts a released task, or one whose owner failed, back on the board", () => {
+    const run = claimTask(team(), "a", "T1", T).run;
     expect(releaseTask(run, "u", "T1", T).error).toBeDefined();
     expect(taskOf(releaseTask(run, "a", "T1", T).run, "T1")).toMatchObject({ state: "todo", owner: null });
-    run = finishMember(run, "a", "completed", "bye", T);
-    expect(taskOf(run, "T1")).toMatchObject({ state: "todo", owner: null });
-    expect(run.posts.some((post) => post.kind === "note" && /without finishing T1/.test(post.text))).toBe(true);
+    const failed = finishMember(run, "a", "failed", "crashed", T);
+    expect(taskOf(failed, "T1")).toMatchObject({ state: "todo", owner: null, returnedBy: "a" });
+    expect(failed.posts.some((post) => post.kind === "note" && /without finishing T1/.test(post.text))).toBe(true);
   });
 });
 
@@ -284,9 +284,10 @@ describe("review fixes", () => {
     run = updateMember(run, "u", { state: "working" }, T);
     expect(nextStep(run)).toEqual({ kind: "verdicts", taskIds: ["T1"] });
     run = markVerdictsDelivered(run, ["T1"], true, T);
-    // Delivered but the owner stopped again without finishing: now it goes back on the board.
+    // Delivered, but the owner's turn ended again before it finished: it keeps the task and is reminded of it.
     run = finishMember(updateMember(run, "a", { state: "working" }, T), "a", "completed", "stopped", T);
-    expect(taskOf(run, "T1")).toMatchObject({ state: "todo", owner: null, returnedBy: "a" });
+    expect(taskOf(run, "T1")).toMatchObject({ state: "doing", owner: "a" });
+    expect(nextStep(run)).toEqual({ kind: "remind", agentIds: ["a"] });
   });
 
   it("doesn't hand a new task to a member that still holds one", () => {
